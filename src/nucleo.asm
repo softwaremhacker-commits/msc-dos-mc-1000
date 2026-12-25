@@ -1609,9 +1609,13 @@ REN_COPIADO:
         cp CH_ST_OK
         jr z, REN_ABERTO
         cp CH_ST_DIR
-        jr z, REN_ABERTO
-        call CH_STATUS_ERRO
-        jp ABRE_LE_ERRO
+        jr nz, REN_ERRO_CALL
+; Entrada fechada com a ROM B: $F200, A=1 (MSC-DOS), PEEK(241)=0,
+; DI e SP=$BFE0. O build confere o endereco deste salto; ele fica
+; fora do fluxo normal porque o desvio acima salta o erro para
+; REN_ERRO_CALL e o acerto cai aqui somente vindo da ROM B.
+ENTRADA_ROMB:
+        jp BIOS_BOOT
 REN_ABERTO:
         ld a, CH_DIR_INFO_READ
         out (CH376_CMD), a
@@ -1652,6 +1656,9 @@ REN_ERRO_POP:
         pop de
         ld a, ERR_CAMINHO
         ret
+REN_ERRO_CALL:
+        call CH_STATUS_ERRO
+        jp ABRE_LE_ERRO
 
 ; ---- Leitura/escrita em posicao (para COPY e FCB) ----------------------
 ; Bloco: dw caminho, dw buffer, dw comprimento, dd deslocamento.

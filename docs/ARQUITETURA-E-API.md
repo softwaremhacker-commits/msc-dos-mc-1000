@@ -3,8 +3,9 @@
 Preparado por Marcelo Coelho Silva.
 
 Documento do estado implementado localmente em 25/12/2026. O sistema
-foi exercitado em harness Z80/CH376S simulado; hardware real e
-integração com a ROM B continuam pendentes.
+foi exercitado em harness Z80/CH376S simulado. A integração com a
+ROM B foi fechada na mesma data; hardware real continua pendente e a
+ROM B local nova ainda não foi publicada.
 
 ## Componentes
 
@@ -14,7 +15,7 @@ integração com a ROM B continuam pendentes.
 | `src/command.asm` | `COMMAND.COM` residente, comandos internos, `.COM`, `.BAT` e `AUTOEXEC.BAT` |
 | `src/bios.asm` | Console 64×24 RG6, teclado AY, Centronics, RS-232 e tabela BIOS |
 | `src/format.asm` | `FORMAT.COM` externo FAT16 |
-| `src/carregador-boot.asm` | Carregador compartilhado MSC-DOS/MCS-CPM para banco da flash da ROM B |
+| `src/carregador-boot.asm` | Referência local do carregador compartilhado MSC-DOS/MCS-CPM do contrato da ROM B |
 | `src/mapa.inc` | Mapa, portas, comandos/status do CH376S e códigos da API |
 | `src/fonte.inc` | Fonte 3×7 gerada; não editar à mão |
 | `ferramentas/z80asm.py` | Montador Z80 próprio do subconjunto usado |
@@ -35,21 +36,23 @@ Python `z80` (MIT) é só dependência de teste do harness.
 Build atual:
 
 - programas: `$0100–$DBFF`;
-- `COMMAND.COM`: `$DC00`, 3.064 bytes, CRC32 `625ebc80`;
-- núcleo: `$E7F8`, 4.602 bytes;
-- BIOS: `$F9F2`, 1.385 bytes;
-- fim do sistema: `$FF5B`;
-- pilha do sistema: `$FFFB`, reserva de 160 bytes, sobra de 5 bytes;
-- `MSCDOS.SYS`: 6.005 bytes, CRC32 `b7677bd7`;
+- `COMMAND.COM`: `$DC00`, 3.064 bytes, CRC32 `9d0bcb43`;
+- núcleo: `$E7F8`, 4.605 bytes, entrada da ROM B em `$F200`;
+- BIOS: `$F9F5`, 1.385 bytes;
+- fim do sistema: `$FF5E`;
+- pilha do sistema: `$FFFE`, reserva de 160 bytes, sobra de 2 bytes;
+- `MSCDOS.SYS`: 9.182 bytes, CRC32 `639bfc18`;
 - `FORMAT.COM`: 862 bytes, CRC32 `58110e4f`;
-- carregador montado para conferência: 1.715 bytes, residente de
-  173 bytes, sem binário gerado.
+- carregador de referência montado para conferência: 1.749 bytes,
+  residente de 194 bytes, sem binário gerado.
 
-O `MSCDOS.SYS` tem cabeçalho de 18 bytes: assinatura `MSCDOS\0\0`,
-versão 1, endereço de carga, tamanho da imagem núcleo+BIOS, soma de
-16 bits, endereço de entrada e byte reservado. O carregador valida
-esses campos e o tamanho exato do arquivo antes de virar o topo para
-RAM.
+O `MSCDOS.SYS` tem cabeçalho de 128 bytes no formato do MCS-CPM:
+assinatura `MSCDOS\0\0` nos bytes 0–7, versão 1 no byte 8, carga
+`$DC00` nos bytes 9–10, tamanho da imagem nos bytes 11–12, soma de
+16 bits nos bytes 13–14 e zeros reservados nos bytes 15–127. O
+arquivo tem tamanho exato de 128 + imagem; a imagem inclui COMMAND,
+núcleo e BIOS. A ROM B valida assinatura, versão, carga, tamanho
+exato e soma, com a soma conferida já com o topo em RAM.
 
 Página zero:
 
@@ -152,18 +155,31 @@ fim, 8 cheio, 9 protegido.
 Data padrão da sessão: 25/12/2026, 00:00, aplicada ao fechar escrita
 e ao criar diretório via `DIR_INFO`.
 
-## Carregador de boot
+## Boot e contrato da ROM B
 
-Entradas do módulo em banco da flash: `+0` partida e `+3`
-`CALL_SISTEMA`. Estado e buffers ficam em `$B800–$BFFF`; o residente
-copiado para `$B800` vira o topo com `OUT $0A`, lê a imagem em blocos
-de até 512 bytes, confere a soma e salta para a entrada. Em falha,
-restaura o topo e retorna com motivo.
+Integração fechada em 25/12/2026:
 
-Pontos de integração ainda abertos: `ROMB_PRINT`, `ROMB_TECLA`,
-célula real de `PEEK(241)`, vetor/decimal do `CALL`, banco real da
-flash, gancho de reset, HIMEM do BASIC em 64 KiB abaixo de `$B800` e
-leitura do JP64 sem conflito com Centronics.
+- vetor final `CALL 49783` (`$C277`), não 49251;
+- um só sistema no pendrive entra direto; com os dois, `BOOT.TXT`
+  (`CPM`, `DOS` ou `BASIC`) decide ou o menu `1`/`2`/`CTRL-C` espera
+  cerca de 10 s com padrão MCS-CPM;
+- estado e buffers do carregador ficam em `$B800–$BFFF`; o HIMEM do
+  BASIC no modo 64 KiB nasce em `$B7FF`;
+- `PEEK(241)` é a célula `$00F1`, com códigos 0 entrou, 1 sem
+  pendrive, 2 sem `CPM-A.IMG`/nenhum sistema, 3 imagem inválida, 4
+  leitura/timeout, 5 cancelado, 6 JP64 fora de 64 KiB, 7 `BOOT.TXT`
+  BASIC, 8 sem `MSCDOS.SYS`, 9 `MSCDOS.SYS` inválido;
+- entrega ao sistema em `$F200` com `A=1` para MSC-DOS (`A=0` para
+  MCS-CPM), `PEEK(241)=0`, `DI` e `SP=$BFE0`;
+- ROM B local nova com CRC32 `be08421c`, suítes 1.832/1.832, ainda
+  nada publicado.
+
+`src/carregador-boot.asm` reproduz esse contrato como referência
+local testável com stubs de impressão/tecla; o código que roda é o
+da ROM B. O residente copiado para `$B800` vira o topo com
+`OUT $0A`, lê a imagem em blocos de até 512 bytes, confere a soma
+com o topo em RAM e salta para `$F200`. Em falha, restaura o topo e
+retorna com o motivo em `PEEK(241)`.
 
 ## Build e testes
 
@@ -172,15 +188,16 @@ python3 ferramentas/monta-sistema.py
 python3 testes/testa-sistema.py
 ```
 
-O build calcula o layout iterativamente, gera os três arquivos em
-`pendrive/`, grava símbolos apenas em `.tmp/simbolos.txt` e monta o
-carregador com endereços de teste não nulos só para validar tamanho e
-residente. Nenhum binário do carregador é gerado.
+O build calcula o layout iterativamente, confere
+`ENTRADA_ROMB=$F200`, gera os três arquivos em `pendrive/`, grava
+símbolos apenas em `.tmp/simbolos.txt` e monta o carregador de
+referência com endereços de teste não nulos só para validar tamanho
+e residente. Nenhum binário do carregador é gerado.
 
 A suíte formal cobre build/cabeçalho, FAT16 comandos, API
 BDOS/FCB/estendida, FAT12, FAT32, FORMAT, troca/sem pendrive/sem
 `COMMAND.COM`, volta ao BASIC e carregador com stubs. Resultado em
-25/12/2026: **74/74 conferências OK**.
+25/12/2026: **75/75 conferências OK**.
 
 Limites da simulação: não imita tempos reais nem todos os casos de
 borda do firmware do CH376S; blocos internos simulados são de 64

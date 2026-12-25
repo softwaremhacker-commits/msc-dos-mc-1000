@@ -3,12 +3,13 @@
 ;
 ; Origem: adaptado do carregador do MCS-CPM
 ; (~/workspace/projects/mcs-cpm/src/carregador-boot.asm), completado
-; para detectar os dois sistemas no mesmo pendrive. Este modulo vive
-; num banco da flash da ROM B (org $C000) e NAO e um arquivo do
-; pendrive: a integracao com a ROM B (gancho de partida, vetor do
-; CALL, faixa reservada $B800-$BFFF com HIMEM abaixo dela no modo
-; 64 KiB) e da rodada autorizada da ROM B. Nenhuma ROM foi remontada
-; nesta frente.
+; para detectar os dois sistemas no mesmo pendrive. Este modulo e a
+; referencia local do contrato fechado com a ROM B em 25/12/2026:
+; CALL 49783 ($C277), nao 49251; faixa reservada $B800-$BFFF com
+; HIMEM do modo 64 KiB nascendo em $B7FF; entrada em $F200 com
+; A=0 (MCS-CPM) ou A=1 (MSC-DOS), PEEK(241)=0, DI e SP=$BFE0.
+; A ROM B local nova tem CRC32 be08421c e suites 1832/1832, ainda
+; nada publicado. Nenhuma ROM foi remontada nesta frente.
 ;
 ; Comportamento:
 ; - Partida com JP64 em 64 KiB: mostra a busca, monta o pendrive,
@@ -17,18 +18,22 @@
 ;   volta e o BASIC carrega normalmente (fallback).
 ; - Com os dois sistemas: BOOT.TXT opcional na raiz com CPM, DOS ou
 ;   BASIC decide sem perguntar; sem BOOT.TXT valido, pergunta
-;   [1] MCS-CPM / [2] MSC-DOS / [CTRL-C] BASIC e espera a tecla.
-; - Ja no BASIC, a entrada CALL_SISTEMA (+3) repete a tentativa
-;   preservando o programa (a faixa $B800-$BFFF e reservada).
+;   [1] MCS-CPM / [2] MSC-DOS / [CTRL-C] BASIC, espera cerca de
+;   10 s e o padrao ao fim da espera e o MCS-CPM. Com um so
+;   sistema presente, ele entra direto.
+; - Ja no BASIC, CALL 49783 repete a tentativa preservando o
+;   programa (a faixa $B800-$BFFF e reservada).
 ; - Modo 48 KiB: a partida nao tenta; o CALL mostra erro limpo,
 ;   grava o motivo 6 e volta ao BASIC sem mudar nada.
-; - MSC-DOS escolhido exige tambem /COMMAND.COM na raiz; sem ele,
-;   fallback com motivo 8, antes de virar o topo.
+; - MSCDOS.SYS e validado pelo tamanho exato do arquivo e pelo
+;   cabecalho de 128 bytes (assinatura, versao 1, carga $DC00,
+;   tamanho e soma16 conferida ja com o topo em RAM).
 ;
-; Codigos de motivo em PEEK(241): 0 carregou (nao volta),
-; 1 sem pendrive, 2 sem sistema na raiz, 3 imagem invalida,
-; 4 erro de leitura, 5 cancelado com CTRL-C, 6 JP64 fora de
-; 64 KiB, 7 BOOT.TXT pediu BASIC, 8 sem COMMAND.COM na raiz.
+; Codigos de motivo em PEEK(241), como no MCS-CPM: 0 entrou no
+; sistema, 1 sem pendrive, 2 sem CPM-A.IMG ou nenhum sistema,
+; 3 imagem invalida, 4 erro de leitura/timeout, 5 cancelado,
+; 6 JP64 fora de 64 KiB, 7 BOOT.TXT pediu BASIC, 8 sem
+; MSCDOS.SYS, 9 MSCDOS.SYS invalido.
 ;
 ; Pontos de integracao (EQU abaixo; defines do montador tem
 ; prioridade, para o harness de teste):
@@ -36,7 +41,7 @@
 ;                texto de 32 colunas, avancando o cursor.
 ;   ROMB_TECLA   devolve em A o codigo da tecla ou 0 se nenhuma
 ;                (sem bloquear); CTRL-C = 3, digitos ASCII.
-;   PEEK_241     celula que o BASIC le como PEEK(241).
+;   PEEK_241     celula $00F1 que o BASIC le como PEEK(241).
 ;   PORTA_STATUS/BIT_JP64  leitura do jumper JP64. ATENCAO: $0C
 ;                bit 1 e o valor declarado na arquitetura do
 ;                MCS-CPM, mas $0C tambem e o status da Centronics
@@ -48,14 +53,13 @@
 ;                BANCO_FLASH sem D7/D6).
 ;
 ; Entradas neste banco: +0 PARTIDA (gancho de reset), +3
-; CALL_SISTEMA (alvo do vetor do CALL na ROM B; o decimal do manual
-; depende do vetor que a ROM B reservar).
+; CALL_SISTEMA (alvo do vetor $C277 = CALL 49783 na ROM B).
 
         org     $C000           ; banco da flash, topo em ROM
 
 ROMB_PRINT      equ     $0000   ; preencher na rodada da ROM B
 ROMB_TECLA      equ     $0000   ; preencher na rodada da ROM B
-PEEK_241        equ     $00F1   ; provisoria: celula a confirmar
+PEEK_241        equ     $00F1   ; confirmado na integracao ROM B
 PORTA_STATUS    equ     $0C     ; ver atencao no cabecalho
 BIT_JP64        equ     1
 BANCO_FLASH     equ     0
@@ -66,7 +70,7 @@ PORTA_BANCO     equ     $0A
 RAM_CARREGADOR  equ     $B800   ; faixa reservada no modo 64 KiB
 
 ; Estado e buffers na faixa reservada (nunca em flash)
-HDR_DOS         equ     $BE00   ; 18 bytes
+HDR_DOS         equ     $BE00   ; 128 bytes
 HDR_CPM         equ     $BE80   ; 128 bytes
 BOOT_BUF        equ     $BF00   ; 16 bytes
 ESTADO          equ     $BF80
@@ -140,18 +144,40 @@ TENTA:
         ld      a, (TEM_CPM)
         or      a
         jp      z, ESCOLHE_DOS   ; so DOS
-        ; os dois: pergunta e espera (CTRL-C = BASIC)
+        ; os dois: pergunta, espera ~10 s; padrao = MCS-CPM
         ld      hl, MSG_ESCOLHA
         call    ROMB_PRINT
+        ld      bc, 21          ; 21 x 65536 voltas de pausa
 MENU_LACO:
+        push    bc
         call    ROMB_TECLA
         cp      3
-        jp      z, CANCELADO
+        jp      z, MENU_CANCELA
         cp      '1'
-        jp      z, ESCOLHE_CPM
+        jp      z, MENU_CPM
         cp      '2'
-        jp      z, ESCOLHE_DOS
-        jp      MENU_LACO
+        jp      z, MENU_DOS
+        ld      hl, 0           ; pausa: 65536 voltas (~10 s no total)
+MENU_PAUSA:
+        dec     hl
+        ld      a, h
+        or      l
+        jp      nz, MENU_PAUSA
+        pop     bc
+        dec     bc
+        ld      a, b
+        or      c
+        jp      nz, MENU_LACO
+        jp      ESCOLHE_CPM      ; fim da espera: padrao MCS-CPM
+MENU_CANCELA:
+        pop     bc
+        jp      CANCELADO
+MENU_CPM:
+        pop     bc
+        jp      ESCOLHE_CPM
+MENU_DOS:
+        pop     bc
+        jp      ESCOLHE_DOS
 
 SEM_SISTEMA:
         ld      a, 2
@@ -178,20 +204,15 @@ ESCOLHE_CPM:
 ESCOLHE_DOS:
         ld      a, (TEM_DOS)
         or      a
-        jp      z, SEM_SISTEMA
+        jp      z, SEM_MSCDOS    ; BOOT.TXT pediu DOS ausente
         ld      a, 2
         ld      (ESCOLHA), a
-        ; COMMAND.COM precisa estar na raiz antes de virar o topo
-        ld      hl, NOME_COMMAND
-        call    CH_EXISTE
-        or      a
-        jp      z, SEM_COMMAND
         ld      hl, MSG_CARREGA_DOS
         call    ROMB_PRINT
-        call    VALIDA_DOS      ; carry + A = motivo (3 ou 4)
+        call    VALIDA_DOS      ; carry + A = motivo (9 ou 4)
         jp      c, FALHA
         jp      CARREGA
-SEM_COMMAND:
+SEM_MSCDOS:
         ld      a, 8
         jp      FALHA
 
@@ -221,7 +242,7 @@ FALHA:                          ; A = motivo, topo ainda em flash
 FALHA_SEM_TOPO:                 ; residente ja desfez a virada
         jp      FALHA           ; A = motivo (3 ou 4)
 
-MOSTRA_MOTIVO:                  ; A = codigo 1..8
+MOSTRA_MOTIVO:                  ; A = codigo 1..9
         push    af
         ld      hl, MSG_NAO_CARREG
         call    ROMB_PRINT
@@ -242,7 +263,7 @@ MM_OK:
 TAB_MOTIVOS:
         dw      MSG_SEM_PEN, MSG_SEM_SIST, MSG_INVALIDA
         dw      MSG_LEITURA, MSG_CANCELADO, MSG_MODO_48
-        dw      MSG_BOOT_BASIC, MSG_SEM_CMD
+        dw      MSG_BOOT_BASIC, MSG_SEM_DOS, MSG_DOS_INVALIDO
 
 ESPERA_2S:                      ; ~2 s a 3,58 MHz (laco de ~26 ciclos)
         ld      bc, 0
@@ -551,73 +572,63 @@ TXT_DOS:        db      "DOS", 0
 TXT_BASIC:      db      "BASIC", 0
 
 ; ---- Validacao das imagens --------------------------------------------
-; Abre /MSCDOS.SYS, confere cabecalho de 18 bytes e tamanho exato do
-; arquivo, preenche PARAM_* e deixa o arquivo posicionado no inicio
-; da imagem. Carry + A = 3 (invalida) ou 4 (leitura).
+; Abre /MSCDOS.SYS, confere cabecalho de 128 bytes e tamanho exato
+; do arquivo, preenche PARAM_* e deixa o arquivo posicionado no
+; inicio da imagem. Carry + A = 9 (invalido) ou 4 (leitura).
 VALIDA_DOS:
         ld      hl, NOME_DOS
         call    CH_ABRE
         jp      c, VALIDA_LEITURA
         cp      $14
-        jp      nz, VALIDA_INVALIDA
+        jp      nz, VALIDA_DOS_INVALIDA
         call    CH_TAMANHO
         ld      hl, HDR_DOS
-        ld      bc, 18
+        ld      bc, 128
         call    CH_LE
         jp      c, VALIDA_LEITURA
         ld      hl, HDR_DOS
         ld      de, ASS_DOS
         ld      b, 8
         call    COMPARA8
-        jp      nz, VALIDA_INVALIDA
+        jp      nz, VALIDA_DOS_INVALIDA
         ld      a, (HDR_DOS+8)
         cp      1                ; versao do formato
-        jp      nz, VALIDA_INVALIDA
-        ld      hl, (HDR_DOS+9)  ; carga
+        jp      nz, VALIDA_DOS_INVALIDA
+        ld      hl, (HDR_DOS+9)  ; carga: contrato fixa $DC00
         ld      (PARAM_CARGA), hl
         ld      de, $DC00
         or      a
         sbc     hl, de
-        jp      c, VALIDA_INVALIDA   ; carga abaixo da area de sistema
+        jp      nz, VALIDA_DOS_INVALIDA
         ld      hl, (HDR_DOS+11) ; tamanho da imagem
         ld      (PARAM_TAMANHO), hl
         ld      a, h
         or      l
-        jp      z, VALIDA_INVALIDA
-        ld      hl, (HDR_DOS+13) ; soma
+        jp      z, VALIDA_DOS_INVALIDA
+        ld      hl, (HDR_DOS+13) ; soma, conferida com topo em RAM
         ld      (PARAM_SOMA), hl
-        ld      hl, (HDR_DOS+15) ; entrada
+        ld      hl, $F200        ; entrada fixa do contrato
         ld      (PARAM_ENTRADA), hl
-        ; fim = carga + tamanho nao pode passar de $10000
+        ; fim = $DC00 + tamanho nao pode passar de $10000
         ld      hl, (PARAM_CARGA)
         ld      de, (PARAM_TAMANHO)
         add     hl, de
-        jp      c, VALIDA_INVALIDA
-        ; entrada dentro da imagem: carga <= entrada < fim
-        ld      hl, (PARAM_ENTRADA)
-        ld      de, (PARAM_CARGA)
-        or      a
-        sbc     hl, de
-        jp      c, VALIDA_INVALIDA
-        ld      de, (PARAM_TAMANHO)
-        or      a
-        sbc     hl, de
-        jp      nc, VALIDA_INVALIDA
-        ; arquivo = 18 + tamanho, exato (bytes altos zero)
+        jp      c, VALIDA_DOS_INVALIDA
+        ; arquivo = 128 + tamanho, exato (bytes altos zero)
         ld      a, (TAM_ARQUIVO+2)
         ld      b, a
         ld      a, (TAM_ARQUIVO+3)
         or      b
-        jp      nz, VALIDA_INVALIDA
+        jp      nz, VALIDA_DOS_INVALIDA
         ld      hl, (TAM_ARQUIVO)
-        ld      de, 18
+        ld      de, 128
         or      a
         sbc     hl, de
-        jp      c, VALIDA_INVALIDA
+        jp      c, VALIDA_DOS_INVALIDA
         ld      de, (PARAM_TAMANHO)
         or      a
         sbc     hl, de
-        jp      nz, VALIDA_INVALIDA
+        jp      nz, VALIDA_DOS_INVALIDA
         or      a
         ret
 
@@ -680,6 +691,10 @@ VALIDA_INVALIDA:
         ld      a, 3
         scf
         ret
+VALIDA_DOS_INVALIDA:
+        ld      a, 9
+        scf
+        ret
 VALIDA_LEITURA:
         ld      a, 4
         scf
@@ -697,7 +712,6 @@ COMPARA8:                       ; HL x DE, B bytes; Z = iguais
 
 NOME_DOS:       db      "/MSCDOS.SYS", 0
 NOME_CPM:       db      "/CPM-A.IMG", 0
-NOME_COMMAND:   db      "/COMMAND.COM", 0
 NOME_BOOT:      db      "/BOOT.TXT", 0
 ASS_DOS:        db      "MSCDOS", 0, 0
 ASS_CPM:        db      "MCS-CPM", 0
@@ -805,10 +819,19 @@ RES_SOMA_OK:
         cp      l
         jp      nz, RES_FALHA_SOMA
         pop     hl              ; descarta retorno
-        ld      hl, (PARAM_ENTRADA)
-        jp      (hl)             ; entra no sistema (BIOS)
+        xor     a
+        ld      (PEEK_241), a   ; 0 = entrou no sistema
+        ld      a, (ESCOLHA)
+        dec     a               ; CPM: A=0; MSC-DOS: A=1
+        ld      sp, $BFE0
+        di
+        jp      $F200           ; entrada fechada do contrato
 RES_FALHA_SOMA:
+        ld      a, (ESCOLHA)
+        cp      2
         ld      a, 3
+        jp      nz, RES_VOLTA
+        ld      a, 9             ; MSCDOS.SYS invalido
         jp      RES_VOLTA
 RES_FALHA_LEITURA:
         ld      a, 4
@@ -836,7 +859,8 @@ MSG_LEITURA:    db      "ERRO DE LEITURA DO PENDRIVE.", 13, 0
 MSG_CANCELADO:  db      "CANCELADO.", 13, 0
 MSG_MODO_48:    db      "SISTEMA EXIGE JP64 EM 64KB.", 13, 0
 MSG_BOOT_BASIC: db      "BOOT.TXT PEDIU BASIC.", 13, 0
-MSG_SEM_CMD:    db      "SEM COMMAND.COM NA RAIZ.", 13, 0
+MSG_SEM_DOS:    db      "SEM MSCDOS.SYS NA RAIZ.", 13, 0
+MSG_DOS_INVALIDO: db    "MSCDOS.SYS INVALIDO.", 13, 0
 MSG_BASIC:      db      "CARREGANDO O BASIC...", 13, 0
 
         end

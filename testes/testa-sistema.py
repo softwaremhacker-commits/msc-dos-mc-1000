@@ -584,16 +584,18 @@ def teste_build(p):
     sys_dados = le_pendrive("MSCDOS.SYS")
     cmd = le_pendrive("COMMAND.COM")
     fmt = le_pendrive("FORMAT.COM")
-    carga, tamanho, soma, entrada = struct.unpack_from("<HHHH", sys_dados, 9)
-    imagem_sys = sys_dados[18:]
+    carga, tamanho, soma = struct.unpack_from("<HHH", sys_dados, 9)
+    imagem_sys = sys_dados[128:]
     p.confere("MSCDOS.SYS assinatura/versao",
               sys_dados[:8] == b"MSCDOS\x00\x00" and sys_dados[8] == 1)
-    p.confere("MSCDOS.SYS cabecalho fecha com imagem",
+    p.confere("MSCDOS.SYS cabecalho ROM B fecha com imagem",
+              len(sys_dados) == 128 + tamanho and
               len(imagem_sys) == tamanho and
               (sum(imagem_sys) & 0xFFFF) == soma and
-              carga >= 0xDC00 and carga + tamanho <= 0x10000 and
-              carga <= entrada < carga + tamanho,
-              "carga=%04X tamanho=%d entrada=%04X" % (carga, tamanho, entrada))
+              carga == 0xDC00 and carga + tamanho <= 0x10000 and
+              sys_dados[15:128] == bytes(113) and
+              imagem_sys[0xF200 - carga:0xF200 - carga + 1] == b"\xC3",
+              "carga=%04X tamanho=%d entrada=F200" % (carga, tamanho))
     p.confere("COMMAND.COM assinatura", cmd[3:10] == b"MSC-CMD")
     p.confere("FORMAT.COM assinatura", fmt[3:10] == b"MSC-FMT")
     p.confere("pendrive sem simbolos.txt",
@@ -997,6 +999,8 @@ def roda_boot(m, entrada=0xC000, maximo=300):
             return "prompt"
         if m.le(0x4400, 1) == b"\xA5":
             return "cpm"
+        if "SEM COMMAND.COM" in m.tela():
+            return "sem-command"
         roda_livre(m, 100000)
     if m.m.pc == 0x4300:
         return "retornou"
@@ -1037,7 +1041,8 @@ def teste_carregador(p):
     m = prepara_boot(imagem(16, 32768, dos, sistema=False))
     r = roda_boot(m)
     p.confere("boot so MSC-DOS chega ao prompt",
-              r == "prompt" and "CARREGANDO MSC-DOS" in texto_boot(m),
+              r == "prompt" and m.le(0x00F1, 1) == b"\x00" and
+              "CARREGANDO MSC-DOS" in texto_boot(m),
               r + " " + texto_boot(m))
 
     m = prepara_boot(imagem(16, 32768, cpm, sistema=False))
@@ -1091,14 +1096,14 @@ def teste_carregador(p):
               r + " " + texto_boot(m))
 
     invalido = bytearray(le_pendrive("MSCDOS.SYS"))
-    invalido[20] ^= 0xFF
+    invalido[200] ^= 0xFF
     m = prepara_boot(imagem(16, 32768,
                             {"MSCDOS.SYS": bytes(invalido),
                              "COMMAND.COM": le_pendrive("COMMAND.COM")},
                             sistema=False))
     r = roda_boot(m)
-    p.confere("boot MSCDOS.SYS soma invalida motivo 3",
-              r == "retornou" and m.le(0x00F1, 1) == b"\x03" and
+    p.confere("boot MSCDOS.SYS soma invalida motivo 9",
+              r == "retornou" and m.le(0x00F1, 1) == b"\x09" and
               m.banco == 0,
               r + " banco=%02X %s" % (m.banco, texto_boot(m)))
 
@@ -1106,7 +1111,16 @@ def teste_carregador(p):
                             {"MSCDOS.SYS": le_pendrive("MSCDOS.SYS")},
                             sistema=False))
     r = roda_boot(m)
-    p.confere("boot sem COMMAND.COM motivo 8",
+    p.confere("boot sem COMMAND.COM entra e o sistema avisa",
+              r == "sem-command",
+              r + " " + m.tela())
+
+    m = prepara_boot(imagem(16, 32768,
+                            {"CPM-A.IMG": imagem_cpm(),
+                             "BOOT.TXT": b"DOS"},
+                            sistema=False))
+    r = roda_boot(m)
+    p.confere("BOOT.TXT DOS sem MSCDOS.SYS motivo 8",
               r == "retornou" and m.le(0x00F1, 1) == b"\x08",
               r + " " + texto_boot(m))
 

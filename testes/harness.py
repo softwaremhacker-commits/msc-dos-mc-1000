@@ -246,15 +246,22 @@ class Maquina:
 
 
 def carrega_sistema(maquina):
-    """Simula o carregador: MSCDOS.SYS -> RAM, salta p/ a BIOS."""
+    """Simula a ROM B: MSCDOS.SYS -> $DC00, entrada $F200/A=1."""
     caminho = os.path.join(RAIZ, "pendrive", "MSCDOS.SYS")
     with open(caminho, "rb") as f:
         dados = f.read()
-    assert dados[0:6] == b"MSCDOS"
+    assert dados[0:8] == b"MSCDOS\x00\x00" and dados[8] == 1
     carga = dados[9] | (dados[10] << 8)
     tamanho = dados[11] | (dados[12] << 8)
-    entrada = dados[15] | (dados[16] << 8)
-    maquina.carrega(carga, dados[18:18 + tamanho])
-    maquina.m.pc = entrada
-    maquina.m.sp = 0xFFF0
-    return {"carga": carga, "tamanho": tamanho, "entrada": entrada}
+    soma = dados[13] | (dados[14] << 8)
+    assert carga == 0xDC00 and len(dados) == 128 + tamanho
+    assert (sum(dados[128:]) & 0xFFFF) == soma
+    assert dados[15:128] == bytes(113)
+    maquina.carrega(carga, dados[128:128 + tamanho])
+    maquina.carrega(0x00F1, b"\x00")       # PEEK(241)=0
+    maquina.m.a = 1                         # 1 = MSC-DOS
+    maquina.m.iff1 = 0                      # DI
+    maquina.m.iff2 = 0
+    maquina.m.pc = 0xF200
+    maquina.m.sp = 0xBFE0
+    return {"carga": carga, "tamanho": tamanho, "entrada": 0xF200}

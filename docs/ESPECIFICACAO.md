@@ -63,7 +63,8 @@ Limites assumidos na interface:
 
 Na raiz:
 
-- `MSCDOS.SYS` — núcleo + BIOS com cabeçalho de 18 bytes;
+- `MSCDOS.SYS` — COMMAND + núcleo + BIOS, cabeçalho de 128 bytes e
+  tamanho exato de 128 + imagem;
 - `COMMAND.COM` — interpretador residente;
 - `FORMAT.COM` — formatador externo opcional.
 
@@ -77,32 +78,37 @@ ponto de integração a conferir no datasheet/hardware.
 
 ## Boot compartilhado com o MCS-CPM
 
-O carregador em `src/carregador-boot.asm` foi adaptado do MCS-CPM e
-completado para os dois sistemas:
+A integração com a ROM B foi fechada em 25/12/2026.
+`src/carregador-boot.asm` é a referência local desse contrato,
+adaptada do MCS-CPM e completada para os dois sistemas:
 
-- modo 48 KiB: partida não tenta; `CALL` mostra erro limpo e grava
-  motivo 6;
+- decimal final do `CALL`: **49783** (`$C277`), não 49251;
+- modo 48 KiB: partida não tenta; `CALL 49783` mostra erro limpo e
+  grava motivo 6;
 - modo 64 KiB: mostra busca, monta o pendrive, detecta
   `/MSCDOS.SYS` e `/CPM-A.IMG`, aceita `CTRL-C` antes da virada do
   topo e cai para o BASIC em falha;
-- só um sistema presente carrega direto;
+- só um sistema presente entra direto;
 - os dois presentes: `BOOT.TXT` opcional com `CPM`, `DOS` ou `BASIC`
-  decide; sem arquivo válido, menu espera `1` MCS-CPM, `2` MSC-DOS
-  ou `CTRL-C` BASIC;
-- MSC-DOS exige também `/COMMAND.COM` antes da virada do topo;
-- valida assinatura, versão, carga, tamanho, soma e entrada das
-  imagens antes de saltar;
-- motivos em `PEEK(241)`: 1 sem pendrive, 2 sem sistema, 3 imagem
-  inválida, 4 erro de leitura, 5 cancelado, 6 JP64 fora de 64 KiB,
-  7 `BOOT.TXT` pediu BASIC, 8 sem `COMMAND.COM`.
+  decide; sem arquivo válido, menu `1` MCS-CPM, `2` MSC-DOS ou
+  `CTRL-C` BASIC com espera de cerca de 10 s e padrão MCS-CPM;
+- `MSCDOS.SYS` é validado pelo tamanho exato e pelo cabeçalho de
+  128 bytes: assinatura, versão 1, carga `$DC00`, tamanho e soma de
+  16 bits conferida já com o topo em RAM;
+- entrada do sistema em `$F200` com `A=1` (MSC-DOS; MCS-CPM usa
+  `A=0`), `PEEK(241)=0`, interrupções desligadas (`DI`) e
+  `SP=$BFE0`;
+- HIMEM do BASIC no modo 64 KiB nasce em `$B7FF`, abaixo da faixa
+  reservada `$B800–$BFFF`;
+- motivos em `PEEK(241)`, como no MCS-CPM: 0 entrou no sistema, 1
+  sem pendrive, 2 sem `CPM-A.IMG` ou nenhum sistema, 3 imagem
+  inválida, 4 erro de leitura/timeout, 5 cancelado, 6 JP64 fora de
+  64 KiB, 7 `BOOT.TXT` pediu BASIC, 8 sem `MSCDOS.SYS`, 9
+  `MSCDOS.SYS` inválido.
 
-O carregador é fonte para um banco da flash da ROM B. Ele ainda não
-foi integrado à ROM B: endereços reais de impressão/tecla, célula de
-`PEEK(241)`, vetor decimal do `CALL`, banco da flash, HIMEM abaixo de
-`$B800` e leitura do JP64 precisam ser fechados nessa rodada. Há um
-conflito documental a resolver: a arquitetura do MCS-CPM menciona
-status/JP64 em `$0C` bit 1, mas `$0C` também é Centronics na PL48 de
-E/S. O fonte deixa isso como `EQU`, sem resolver por conta própria.
+A ROM B local nova tem CRC32 `be08421c` e suítes 1.832/1.832, ainda
+nada publicado. Resta o teste em hardware; em especial, a leitura do
+JP64 não pode conflitar com a Centronics em `$0C` na PL48 de E/S.
 
 ## Compatibilidade
 
@@ -126,23 +132,27 @@ permitia fechar os endereços exatos na implementação; o build gera:
 
 - `$0100–$DBFF` — área de programas;
 - `$DC00` — `COMMAND.COM` residente, 3.064 bytes;
-- `$E7F8` — núcleo, 4.602 bytes;
-- `$F9F2` — BIOS, 1.385 bytes;
-- `$FF5B` — fim do sistema;
-- `$FFFB` — pilha do sistema, com reserva de 160 bytes e 5 bytes de
+- `$E7F8` — núcleo, 4.605 bytes, com a entrada da ROM B em `$F200`;
+- `$F9F5` — BIOS, 1.385 bytes;
+- `$FF5E` — fim do sistema;
+- `$FFFE` — pilha do sistema, com reserva de 160 bytes e 2 bytes de
   sobra acima dela.
 
-O cabeçalho do `MSCDOS.SYS` carrega base, tamanho, soma e entrada,
-portanto o carregador não depende desses endereços fixos.
+O cabeçalho de 128 bytes do `MSCDOS.SYS` segue o formato do MCS-CPM:
+assinatura nos bytes 0–7, versão 1 no byte 8, carga `$DC00` nos bytes
+9–10, tamanho nos bytes 11–12, soma de 16 bits nos bytes 13–14 e
+zeros reservados nos bytes 15–127. A entrada é fixa em `$F200`.
 
 ## Estado e limites honestos
 
-Implementado e testado em harness local: **74/74 conferências OK**
+Implementado e testado em harness local: **75/75 conferências OK**
 em FAT12/FAT16/FAT32 simulados, comandos, API, FCB, FORMAT, troca de
-pendrive, falhas de partida e carregador com stubs de integração.
+pendrive, falhas de partida e carregador de referência com stubs.
 
-Não testado em hardware real. Pendências de integração: ROM B,
-JP64/Centronics, valores RG6 do MSC-DOS (`$9C/$9D`) contra os da BIOS
-do MCS-CPM (`$9F/$9E`), interrupção periódica/cursor/TICKS no harness,
-PS/2 não implementado, comandos de setor do CH376S e tempos reais do
-chip/teclado/vídeo. Nenhum binário de terceiros faz parte do sistema.
+Não testado em hardware real. A integração da ROM B está fechada e a
+ROM B local nova (`be08421c`, 1.832/1.832) ainda não foi publicada.
+Pendências: teste em PL48/hardware, JP64/Centronics, valores RG6 do
+MSC-DOS (`$9C/$9D`) contra os da BIOS do MCS-CPM (`$9F/$9E`),
+interrupção periódica/cursor/TICKS no harness, PS/2 não implementado,
+comandos de setor do CH376S e tempos reais do chip/teclado/vídeo.
+Nenhum binário de terceiros faz parte do sistema.

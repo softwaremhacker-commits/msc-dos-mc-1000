@@ -3,9 +3,9 @@
 Preparado por Marcelo Coelho Silva.
 
 Manual do estado implementado localmente em 25/12/2026 e testado em
-harness Z80/CH376S simulado. A integração final com a ROM B e o teste
-em PL48/hardware real ainda são etapas seguintes; onde isso muda o
-uso, o manual diz expressamente.
+harness Z80/CH376S simulado. A integração com a ROM B foi fechada na
+mesma data; a ROM B local nova ainda não foi publicada e o teste em
+PL48/hardware real continua sendo etapa seguinte.
 
 ## O que é
 
@@ -31,22 +31,30 @@ mesma raiz. Um `BOOT.TXT` opcional na raiz, contendo `CPM`, `DOS` ou
 
 ## Partida
 
-Com a integração da ROM B concluída, o fluxo é:
+Com a ROM B integrada, o fluxo é:
 
 1. Com o micro desligado, confira o JP64 da PL48 em 64 KiB e encaixe
    o pendrive.
 2. Ligue o MC-1000. A tela mostra a busca do sistema.
-3. Se houver MCS-CPM e MSC-DOS sem `BOOT.TXT` válido, escolha `1`
-   para MCS-CPM, `2` para MSC-DOS ou `CTRL-C` para o BASIC.
-4. Sem pendrive, sem sistema ou com imagem inválida, a tela mostra o
-   motivo e o BASIC carrega normalmente. No BASIC, `CALL` tenta de
-   novo sem desligar.
-5. No modo de 48 KiB não há tentativa na partida; `CALL` mostra que
-   o sistema exige JP64 em 64 KiB.
+3. Se houver só MCS-CPM ou só MSC-DOS, ele entra direto.
+4. Se houver os dois sem `BOOT.TXT` válido, escolha `1` para
+   MCS-CPM, `2` para MSC-DOS ou `CTRL-C` para o BASIC. A espera é de
+   cerca de 10 segundos; sem tecla, entra o MCS-CPM.
+5. Sem pendrive, sem sistema ou com imagem inválida, a tela mostra o
+   motivo e o BASIC carrega normalmente. No BASIC, tente de novo sem
+   desligar:
 
-Nesta entrega, esse carregador existe em fonte e foi testado com
-stubs de integração no harness. O vetor decimal exato do `CALL`
-depende da rodada da ROM B.
+   ```basic
+   CALL 49783
+   ```
+
+6. No modo de 48 KiB não há tentativa na partida; `CALL 49783` mostra
+   que o sistema exige JP64 em 64 KiB e volta ao BASIC.
+
+O decimal final é **49783**, não 49251. No modo 64 KiB, o HIMEM do
+BASIC nasce em `$B7FF`, abaixo da faixa reservada `$B800–$BFFF`, para
+a tentativa pelo `CALL` preservar programa e variáveis quando falha.
+Se der certo, é troca de sistema: salve o programa BASIC antes.
 
 Ao entrar, o MSC-DOS mostra `MSC-DOS 1.0`, executa
 `\AUTOEXEC.BAT` se existir e apresenta o prompt. Se o núcleo carregar
@@ -190,8 +198,13 @@ trabalho antes: o que estiver só na memória se perde.
 ## Solução de problemas
 
 - **Caiu no BASIC na partida:** confira JP64 em 64 KiB, pendrive
-  FAT12/16/32 e `MSCDOS.SYS`/`COMMAND.COM` na raiz. O motivo fica em
-  `PEEK(241)` quando a integração da ROM B estiver fechada.
+  FAT12/16/32 e `MSCDOS.SYS`/`COMMAND.COM` na raiz; tente
+  `CALL 49783`. O código do motivo fica em `PEEK(241)`: 1 sem
+  pendrive, 2 sem `CPM-A.IMG` ou nenhum sistema, 3 imagem inválida,
+  4 erro de leitura, 5 cancelado, 6 JP64 fora de 64 KiB, 7
+  `BOOT.TXT` pediu BASIC, 8 sem `MSCDOS.SYS`, 9 `MSCDOS.SYS`
+  inválido. Código 8/9 costuma ser arquivo ausente, truncado ou de
+  build antigo na raiz: recopie o `MSCDOS.SYS` atual.
 - **`SEM COMMAND.COM NA RAIZ.`:** copie o `COMMAND.COM` do mesmo
   build para a raiz e tente de novo.
 - **`NAO ENCONTRADO`:** confira diretório corrente, caminho e nome

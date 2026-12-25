@@ -31,23 +31,26 @@ Implementado localmente e testado em harness Z80/CH376S simulado:
   funções estendidas `$40–$54`;
 - `FORMAT.COM` externo para formatar FAT16 até 2 GiB, com
   confirmação digitada;
-- carregador de boot compartilhado com o MCS-CPM em fonte, com
-  detecção dos dois sistemas, menu `1`/`2`/`CTRL-C` e `BOOT.TXT`;
-- suíte formal em `testes/testa-sistema.py`: **74/74 conferências
+- integração com a ROM B fechada em 25/12/2026: `CALL 49783`
+  (`$C277`, não 49251), entrada em `$F200` com `A=1`, `PEEK(241)=0`,
+  `DI` e `SP=$BFE0`, HIMEM do modo 64 KiB nascendo em `$B7FF`;
+- escolha na partida: um só sistema entra direto; com MCS-CPM e
+  MSC-DOS, menu `1`/`2`/`CTRL-C` com espera de cerca de 10 s e
+  padrão MCS-CPM, ou `BOOT.TXT` com `CPM`, `DOS` ou `BASIC`;
+- suíte formal em `testes/testa-sistema.py`: **75/75 conferências
   OK** em imagens FAT12, FAT16 e FAT32 simuladas.
 
-Ainda **não** é uma entrega validada em hardware. A integração do
-carregador com a ROM B, os pontos reais de impressão/tecla/JP64/
-`PEEK(241)`, a semântica dos comandos de setor do CH376S e o
+Ainda **não** é uma entrega validada em hardware. A ROM B local nova
+tem CRC32 `be08421c` e suítes 1.832/1.832, mas ainda nada foi
+publicado. A semântica dos comandos de setor do CH376S e o
 comportamento elétrico da PL48 continuam para a rodada de hardware.
-Nenhuma ROM foi remontada nesta frente e nenhum binário do carregador
-é publicado como utilizável antes dessa integração.
+Nenhuma ROM foi remontada nesta frente.
 
 ## Arquivos do pendrive
 
 Na raiz do pendrive FAT:
 
-- `MSCDOS.SYS` — núcleo + BIOS, com cabeçalho de carga;
+- `MSCDOS.SYS` — COMMAND + núcleo + BIOS, cabeçalho de 128 bytes;
 - `COMMAND.COM` — interpretador residente;
 - `FORMAT.COM` — formatador externo opcional.
 
@@ -55,15 +58,17 @@ Build atual:
 
 | Arquivo | Bytes | CRC32 |
 |---|---:|---|
-| `pendrive/MSCDOS.SYS` | 6.005 | `b7677bd7` |
-| `pendrive/COMMAND.COM` | 3.064 | `625ebc80` |
+| `pendrive/MSCDOS.SYS` | 9.182 | `639bfc18` |
+| `pendrive/COMMAND.COM` | 3.064 | `9d0bcb43` |
 | `pendrive/FORMAT.COM` | 862 | `58110e4f` |
 
 Layout gerado: programas em `$0100–$DBFF`, `COMMAND.COM` em `$DC00`,
-núcleo em `$E7F8`, BIOS em `$F9F2`, fim do sistema em `$FF5B`, pilha
-do sistema em `$FFFB` e 5 bytes de sobra acima da pilha. Os endereços
-exatos do núcleo/BIOS vão no cabeçalho do `MSCDOS.SYS`; a área de
-programas não muda.
+núcleo em `$E7F8`, entrada da ROM B em `$F200`, BIOS em `$F9F5`, fim
+do sistema em `$FF5E`, pilha do sistema em `$FFFE` e 2 bytes de sobra
+acima da pilha. O `MSCDOS.SYS` tem tamanho exato de 128 bytes de
+cabeçalho mais a imagem carregada em `$DC00`; assinatura, versão 1,
+carga, tamanho e soma de 16 bits são validados pela ROM B, com a
+soma conferida já com o topo em RAM.
 
 ## Como montar e testar
 

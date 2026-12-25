@@ -3,25 +3,27 @@
 # montagem do carregador de boot compartilhado.
 # Preparado por Marcelo Coelho Silva.
 #
-# O carregador (src/carregador-boot.asm) vive num banco da flash da
-# ROM B e depende de pontos de integracao ainda nao fechados
-# (ROMB_PRINT/ROMB_TECLA). O build apenas o monta com enderecos de
-# teste nao nulos e confere tamanho/residente: nenhum binario do
-# carregador e gerado para nao parecer utilizavel antes da integracao.
+# Integracao com a ROM B fechada em 25/12/2026: CALL 49783 ($C277),
+# entrada do sistema em $F200 com A=1 (MSC-DOS), PEEK(241)=0, DI e
+# SP=$BFE0; HIMEM do modo 64 KiB nasce em $B7FF. A ROM B local nova
+# (CRC32 be08421c, suites 1832/1832) ainda nao foi publicada.
+# src/carregador-boot.asm e a referencia local desse contrato; o
+# build o monta com enderecos de teste e nao gera binario dele.
 #
 # Layout gerado: COMMAND.COM residente em $DC00, nucleo logo depois,
-# BIOS logo depois do nucleo, pilha do sistema no topo. Os enderecos
-# exatos vao no cabecalho do MSCDOS.SYS e sao lidos pelo carregador
-# de boot; a area de programas $0100-$DBFF nao muda.
+# BIOS logo depois do nucleo, pilha do sistema no topo. A imagem do
+# MSCDOS.SYS comeca em $DC00 e inclui COMMAND+nucleo+BIOS; a area
+# de programas $0100-$DBFF nao muda.
 #
-# Cabecalho do MSCDOS.SYS (18 bytes):
+# Cabecalho do MSCDOS.SYS (128 bytes, mesmo formato do MCS-CPM):
 #   0-7   assinatura "MSCDOS" + zeros
 #   8     versao do formato (1)
-#   9-10  endereco de carga (base do nucleo), LE
-#   11-12 tamanho da imagem (nucleo+BIOS), LE
+#   9-10  endereco de carga ($DC00), LE
+#   11-12 tamanho da imagem, LE
 #   13-14 soma de 16 bits da imagem, LE
-#   15-16 endereco de entrada (base da BIOS), LE
-#   17    reservado
+#   15-127 reservado, zeros
+# O arquivo tem tamanho exato 128 + tamanho da imagem. A entrada e
+# fixa em $F200 (ENTRADA_ROMB no nucleo, conferida abaixo).
 import os
 import struct
 import sys
@@ -91,12 +93,22 @@ def main():
         print("erro: carregador nao cabe: modulo %d bytes, "
               "residente %d bytes" % (len(carregador), residente))
         return 1
-    imagem = nucleo + bios
+    if sym_nuc.get("ENTRADA_ROMB") != 0xF200:
+        print("erro: ENTRADA_ROMB fora de $F200: $%04X" %
+              sym_nuc.get("ENTRADA_ROMB", 0))
+        return 1
+    imagem = command + nucleo + bios
+    if CMD_BASE + len(imagem) > 0x10000:
+        print("erro: imagem do MSCDOS.SYS passa de $FFFF")
+        return 1
     soma = sum(imagem) & 0xFFFF
-    cabecalho = struct.pack("<8sBHHHHB", b"MSCDOS\x00\x00", 1,
-                            nucleo_base, len(imagem), soma,
-                            bios_base, 0)
-    assert len(cabecalho) == 18, len(cabecalho)
+    cabecalho = bytearray(128)
+    cabecalho[0:8] = b"MSCDOS\x00\x00"
+    cabecalho[8] = 1
+    struct.pack_into("<H", cabecalho, 9, CMD_BASE)
+    struct.pack_into("<H", cabecalho, 11, len(imagem))
+    struct.pack_into("<H", cabecalho, 13, soma)
+    cabecalho = bytes(cabecalho)
     destino = os.path.join(RAIZ, "pendrive")
     os.makedirs(destino, exist_ok=True)
     arquivos = {

@@ -9,8 +9,9 @@
 ; apenas padroes para montagem avulsa). O console 64x24 sem sombra
 ; de texto (rolagem no proprio mapa de bits do RG6) e o driver FAT
 ; com subdiretorios pediram essa distribuicao dos 9 KiB de sistema.
-; O carregador le os enderecos do cabecalho do MSCDOS.SYS, entao a
-; distribuicao nao vaza para o pendrive.
+; Contrato fechado com a ROM B: MSCDOS.SYS tem cabecalho de 128
+; bytes, imagem carregada em $DC00 e entrada em $F200 com A=1,
+; PEEK(241)=0, DI e SP=$BFE0. O build confere ENTRADA_ROMB=$F200.
 
 TPA_BASE        equ $0100
 TPA_TOPO        equ $DBFF
