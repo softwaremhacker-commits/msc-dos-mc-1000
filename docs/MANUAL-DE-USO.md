@@ -2,112 +2,203 @@
 
 Preparado por Marcelo Coelho Silva.
 
-> **Manual da especificação.** O MSC-DOS está especificado, mas ainda
-> não implementado. Este manual descreve o uso como ele foi
-> especificado em 25/12/2026, para o usuário saber o que esperar e
-> para guiar a implementação. Nada aqui afirma funcionamento atual.
+Manual do estado implementado localmente em 25/12/2026 e testado em
+harness Z80/CH376S simulado. A integração final com a ROM B e o teste
+em PL48/hardware real ainda são etapas seguintes; onde isso muda o
+uso, o manual diz expressamente.
 
 ## O que é
 
 O MSC-DOS é o sistema operacional estilo MSX-DOS do MC-1000 com a
 expansão PL48 no modo de 64 KiB. Ele lê e escreve o pendrive
-diretamente no formato FAT — os mesmos arquivos que o PC enxerga,
-em FAT12, FAT16 ou FAT32, sem precisar saber qual — e organiza os
-arquivos em subdiretórios, como no MSX-DOS 2.
+diretamente em FAT12, FAT16 ou FAT32 — os mesmos arquivos que o PC
+enxerga — e organiza os arquivos em subdiretórios.
+
+Não roda na PEN1000.
+
+## Preparar o pendrive
+
+Formate o pendrive no PC em FAT32, ou FAT16 para volumes pequenos, e
+copie para a raiz:
+
+- `MSCDOS.SYS`
+- `COMMAND.COM`
+- `FORMAT.COM` (opcional, para formatar pelo próprio MSC-DOS)
+
+Se o MCS-CPM também estiver no pendrive, `CPM-A.IMG` pode ficar na
+mesma raiz. Um `BOOT.TXT` opcional na raiz, contendo `CPM`, `DOS` ou
+`BASIC`, escolhe a partida sem menu.
 
 ## Partida
 
-1. Com o micro desligado, confira o jumper JP64 da PL48 na posição
-   de 64 KiB e encaixe o pendrive com `MSCDOS.SYS` e `COMMAND.COM`
-   na raiz.
-2. Ligue o MC-1000. A tela mostra a busca do sistema no pendrive.
-3. Se o pendrive tiver também o MCS-CPM, a partida pergunta qual
-   sistema carregar: tecla `1` para o MCS-CPM, `2` para o MSC-DOS,
-   `CTRL-C` para o BASIC. Um arquivo `BOOT.TXT` na raiz com `CPM`,
-   `DOS` ou `BASIC` dispensa a pergunta.
-4. Sem pendrive, sem os arquivos do sistema ou com conteúdo
-   inválido, a tela mostra o motivo e o **BASIC carrega
-   normalmente**. Já no BASIC, o comando `CALL` tenta carregar o
-   sistema de novo, sem desligar o micro.
+Com a integração da ROM B concluída, o fluxo é:
 
-No modo de 48 KiB da PL48 não há tentativa de partida: o BASIC entra
-direto, como sempre.
+1. Com o micro desligado, confira o JP64 da PL48 em 64 KiB e encaixe
+   o pendrive.
+2. Ligue o MC-1000. A tela mostra a busca do sistema.
+3. Se houver MCS-CPM e MSC-DOS sem `BOOT.TXT` válido, escolha `1`
+   para MCS-CPM, `2` para MSC-DOS ou `CTRL-C` para o BASIC.
+4. Sem pendrive, sem sistema ou com imagem inválida, a tela mostra o
+   motivo e o BASIC carrega normalmente. No BASIC, `CALL` tenta de
+   novo sem desligar.
+5. No modo de 48 KiB não há tentativa na partida; `CALL` mostra que
+   o sistema exige JP64 em 64 KiB.
 
-## O prompt e os caminhos
+Nesta entrega, esse carregador existe em fonte e foi testado com
+stubs de integração no harness. O vetor decimal exato do `CALL`
+depende da rodada da ROM B.
 
-O prompt mostra o drive e o diretório corrente:
+Ao entrar, o MSC-DOS mostra `MSC-DOS 1.0`, executa
+`\AUTOEXEC.BAT` se existir e apresenta o prompt. Se o núcleo carregar
+mas faltar `COMMAND.COM`, mostra `SEM COMMAND.COM NA RAIZ.` e espera
+uma tecla para voltar ao BASIC. Sem pendrive/FAT, mostra
+`SEM PENDRIVE/FAT.` com o mesmo retorno.
+
+## Prompt, nomes e caminhos
 
 ```text
 A:\>
 A:\JOGOS>
+A:\JOGOS\MSX>
 ```
 
-- Nomes de arquivo têm até 8 caracteres e extensão de 3, em
-  maiúsculas: `PROGRAMA.COM`, `TEXTO.TXT`. Arquivo com nome longo
-  criado no PC aparece pelo nome curto correspondente.
-- Caminho completo usa barra invertida: `\JOGOS\MSX\ARQUIVO.COM`.
-  Começando com `\`, o caminho parte da raiz; sem ela, parte do
-  diretório corrente. `.` é o diretório corrente e `..` é o nível
-  acima.
+- Só existe o drive `A:`.
+- Nomes são 8.3 em maiúsculas: `PROGRAMA.COM`, `TEXTO.TXT`. Nome
+  longo criado no PC aparece pelo alias curto.
+- Caminho absoluto começa com `\`: `\JOGOS\MSX\ARQUIVO.COM`.
+- Caminho relativo parte do diretório corrente.
+- `.` é o diretório corrente; `..` é o nível acima.
+- `/` também é aceito como separador.
+- O teclado do MC-1000 não tem barra invertida: use `CTRL+/` para
+  digitar `\`.
 - Curingas: `*` substitui qualquer sequência e `?` um caractere,
   como em `DIR *.COM`.
+- O caminho completo pode ter até 64 caracteres.
+- O console mostra maiúsculas; minúsculas digitadas são dobradas.
 
-## Comandos de subdiretório
+## Comandos
 
-| Comando | O que faz |
+| Comando | Uso |
 |---|---|
-| `CD caminho` | Entra no subdiretório. `CD ..` sobe, `CD \` volta à raiz |
-| `CD` | Mostra o diretório corrente |
-| `MD nome` | Cria um subdiretório |
-| `RD nome` | Apaga um subdiretório vazio |
-| `DIR [caminho]` | Lista arquivos e subdiretórios, com curingas |
+| `DIR [caminho\|padrão]` | Lista diretório ou padrão, com tamanho/`<DIR>`, data, total e setores livres |
+| `CD [caminho]` | Entra no diretório; sem argumento mostra o corrente |
+| `CHDIR [caminho]` | Sinônimo de `CD` |
+| `CD ..` ou `CD..` | Sobe um nível |
+| `CD \` | Volta à raiz |
+| `MD nome` / `MKDIR nome` | Cria subdiretório |
+| `RD nome` / `RMDIR nome` | Apaga subdiretório vazio |
+| `TYPE arquivo` | Mostra texto até o fim ou `^Z`; `CTRL-C` interrompe |
+| `COPY origem destino` | Copia um arquivo; destino pode ser diretório |
+| `REN antigo novo` | Renomeia no mesmo diretório |
+| `RENAME antigo novo` | Sinônimo de `REN` |
+| `DEL padrão` | Apaga arquivos, com curingas; não apaga diretório |
+| `ERASE padrão` | Sinônimo de `DEL` |
+| `CLS` | Limpa a tela |
+| `VER` | Mostra versão e tipo FAT do pendrive |
+| `DATE` | Mostra a data da sessão |
+| `HELP` | Lista os comandos internos |
+| `BASIC` ou `EXIT` | Volta ao BASIC como ao ligar |
+| `A:` | Aceito como único drive |
+| `A:PROGRAMA` | Executa programa com prefixo de drive |
 
-`CHDIR`, `MKDIR` e `RMDIR` são aceitos como sinônimos de `CD`, `MD`
-e `RD`.
+Exemplos:
 
-## Comandos de arquivo
+```text
+DIR
+DIR *.TXT
+DIR JOGOS\*.TXT
+CD JOGOS
+TYPE NOTAS.TXT
+CD MSX
+CD..
+COPY \LEIA-ME.TXT \JOGOS\
+COPY GRANDE.BIN COPIA.BIN
+REN COPIA.BIN NOVO.BIN
+DEL *.TMP
+MD BACKUP
+RD BACKUP
+```
 
-| Comando | O que faz |
-|---|---|
-| `DIR [caminho]` | Lista o diretório |
-| `TYPE arquivo` | Mostra um arquivo de texto na tela |
-| `COPY origem destino` | Copia arquivo, aceitando caminhos |
-| `REN antigo novo` | Renomeia arquivo |
-| `DEL arquivo` | Apaga arquivo, com curingas |
-| `FORMAT` | Formata o pendrive em FAT, apagando tudo — pede confirmação |
+Limitações desta versão:
 
-Todo comando de arquivo aceita caminho completo:
-`COPY \JOGOS\JOGO.COM \BACKUP\` copia entre subdiretórios.
+- `COPY` não aceita curingas e copia um arquivo por vez.
+- `DATE` só mostra a data; o acerto é feito por programa via API.
+  A sessão começa em 25/12/2026, 00:00.
+- `RD` recusa diretório não vazio, raiz, diretório corrente e
+  ancestral do corrente.
 
-## FAT aceitos e cuidados com o pendrive
+## Programas e arquivos `.BAT`
 
-- **FAT12, FAT16 e FAT32**, detectados automaticamente, volumes de
-  até 32 GiB. Pendrive formatado no PC no formato comum já serve.
-- Na raiz de FAT12/FAT16 cabem menos de 512 arquivos; usando
-  subdiretórios, esse limite não atrapalha.
-- **Não retire o pendrive com escrita em andamento.** Espere o
-  comando terminar e o prompt voltar. Retirar no meio pode
-  corromper o arquivo em escrita.
-- Trocar de pendrive com o sistema rodando é permitido: o MSC-DOS
-  detecta a troca, volta ao diretório raiz do pendrive novo e avisa
-  na tela. Arquivos abertos do pendrive anterior são invalidados.
-- Não troque o jumper JP64 com o micro ligado.
+Digitar um nome sem comando interno procura primeiro `.COM` e depois
+`.BAT`, no diretório corrente ou no caminho dado:
+
+```text
+OLA ARG1.TXT *.TMP
+\JOGOS\XADREZ
+TESTE
+```
+
+Programa `.COM` carrega em `$0100`, recebe FCBs padrão em `$005C` e
+`$006C` e a cauda de argumentos em `$0080` (comprimento no primeiro
+byte, texto sem o espaço inicial). Ao retornar com `RET`, volta ao
+prompt sem recarregar o `COMMAND.COM`.
+
+Arquivo `.BAT` executa uma linha por vez; linhas começando com `;`
+são comentários. `AUTOEXEC.BAT` só é procurado na raiz e só na
+partida fria.
+
+Programas que usam chamadas de sistema/console rodam. Programas que
+escrevem direto no VDP TMS9918 do MSX ou chamam a BIOS gráfica do
+MSX não rodam no MC-1000.
+
+## FORMAT
+
+`FORMAT` é o programa externo `FORMAT.COM`. Ele avisa que apaga
+tudo e exige digitar:
+
+```text
+SIM
+```
+
+Ele formata volume único FAT16 sem partição até 2 GiB e, ao terminar,
+orienta copiar `MSCDOS.SYS` e `COMMAND.COM`. Acima de 2 GiB, formate
+no PC em FAT32. Não use `FORMAT` em pendrive com dados que precise
+guardar.
+
+A estrutura FAT16 gerada foi conferida na simulação e remontada pelo
+núcleo no harness. A semântica real dos comandos de setor do CH376S
+ainda precisa de conferência em hardware antes de confiar o
+formatador a um pendrive importante.
+
+## Troca de pendrive e cuidados
+
+- Não retire o pendrive com escrita em andamento. Espere o prompt.
+- Trocar de pendrive com o sistema rodando é tratado como troca de
+  disco: na próxima operação o sistema avisa `PENDRIVE TROCADO.`,
+  remonta, volta à raiz e invalida arquivos abertos. Repita o comando
+  no pendrive novo.
+- Não troque o JP64 com o micro ligado.
+- Na raiz de FAT12/FAT16 cabem menos de 512 entradas; subdiretórios
+  evitam esse limite.
 
 ## Volta ao BASIC
 
-O comando `BASIC` encerra o MSC-DOS e reinicia a máquina no BASIC,
-como ao ligar. Salve o trabalho antes: o que estiver só na memória
-se perde na troca de sistema.
+`BASIC` ou `EXIT` encerra o MSC-DOS, devolve o topo à flash da ROM B,
+volta ao modo de texto e salta para `$C000`, como ao ligar. Salve o
+trabalho antes: o que estiver só na memória se perde.
 
 ## Solução de problemas
 
-- **Caiu no BASIC na partida:** a tela mostrou o motivo — sem
-  pendrive, sem `MSCDOS.SYS`/`COMMAND.COM` na raiz, ou pendrive sem
-  partição FAT reconhecível. Corrija e tente de novo com `CALL` no
-  BASIC, sem desligar.
-- **Arquivo não aparece no `DIR`:** confira o diretório corrente no
-  prompt e o nome curto 8.3 — nome longo do PC aparece abreviado.
-- **`RD` recusa apagar:** o subdiretório precisa estar vazio.
-- **Pendrive não reconhecido:** formate no PC em FAT32 (ou FAT16
-  para pendrives pequenos) e copie `MSCDOS.SYS` e `COMMAND.COM`
-  para a raiz.
+- **Caiu no BASIC na partida:** confira JP64 em 64 KiB, pendrive
+  FAT12/16/32 e `MSCDOS.SYS`/`COMMAND.COM` na raiz. O motivo fica em
+  `PEEK(241)` quando a integração da ROM B estiver fechada.
+- **`SEM COMMAND.COM NA RAIZ.`:** copie o `COMMAND.COM` do mesmo
+  build para a raiz e tente de novo.
+- **`NAO ENCONTRADO`:** confira diretório corrente, caminho e nome
+  curto 8.3.
+- **`DIRETORIO INVALIDO` no `RD`:** esvazie o diretório e saia dele
+  antes de apagar.
+- **`CAMINHO INVALIDO`:** confira drive, tamanho do caminho e
+  caracteres do nome 8.3.
+- **Arquivo não aparece:** nome longo do PC aparece pelo alias curto;
+  confira também se está no diretório certo com `DIR`.
